@@ -11,24 +11,37 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:paddingStart="20dp"
+        android:paddingTop="16dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="16dp">
 
-        <TextView
-            style="@style/Glass.Label"
-            android:text="Đồng hồ nổi"
-            android:textSize="18sp"
-            android:textStyle="bold" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/tvPanelCredit"
-            style="@style/Glass.Hint"
-            android:layout_marginTop="0dp"
-            android:text="by Minh Thái" />
+            <TextView
+                style="@style/Glass.Label"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:text="Đồng Hồ Nổi"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvPanelCredit"
+                style="@style/Glass.Hint"
+                android:layout_width="wrap_content"
+                android:layout_marginTop="0dp"
+                android:text="by Minh Thái" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tvPanelSize"
             style="@style/Glass.Label"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="4dp"
             android:text="Cỡ chữ: 22 sp"
             android:textSize="15sp" />
 
@@ -46,17 +59,15 @@
             app:thumbElevation="0dp"
             app:trackColorActive="#FFFFFFFF"
             app:trackColorInactive="#55FFFFFF"
-            app:trackHeight="6dp"
-            app:thumbWidth="24dp"
-            app:thumbHeight="24dp"
-            app:thumbTrackGapSize="0dp"
-            app:trackStopIndicatorSize="0dp"
-            app:tickVisible="false" />
+            app:trackHeight="4dp"
+            app:tickColorActive="#66FFFFFF"
+            app:tickColorInactive="#66FFFFFF" />
 
         <TextView
             android:id="@+id/tvPanelOpacity"
             style="@style/Glass.Label"
-            android:text="Độ đậm: 0%"
+            android:layout_marginTop="4dp"
+            android:text="Độ đậm chữ: 0%"
             android:textSize="15sp" />
 
         <com.google.android.material.slider.Slider
@@ -73,21 +84,39 @@
             app:thumbElevation="0dp"
             app:trackColorActive="#FFFFFFFF"
             app:trackColorInactive="#55FFFFFF"
-            app:trackHeight="6dp"
-            app:thumbWidth="24dp"
-            app:thumbHeight="24dp"
-            app:thumbTrackGapSize="0dp"
-            app:trackStopIndicatorSize="0dp"
-            app:tickVisible="false" />
+            app:trackHeight="4dp"
+            app:tickColorActive="#66FFFFFF"
+            app:tickColorInactive="#66FFFFFF" />
 
         <TextView
+            android:id="@+id/tvPanelGlass"
             style="@style/Glass.Label"
-            android:text="Màu chữ"
+            android:layout_marginTop="4dp"
+            android:text="Độ mờ kính: 40%"
             android:textSize="15sp" />
+
+        <com.google.android.material.slider.Slider
+            android:id="@+id/sliderPanelGlass"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:stepSize="5"
+            android:value="40"
+            android:valueFrom="0"
+            android:valueTo="100"
+            app:haloColor="#33FFFFFF"
+            app:labelBehavior="gone"
+            app:thumbColor="#FFFFFFFF"
+            app:thumbElevation="0dp"
+            app:trackColorActive="#FFFFFFFF"
+            app:trackColorInactive="#55FFFFFF"
+            app:trackHeight="4dp"
+            app:tickColorActive="#66FFFFFF"
+            app:tickColorInactive="#66FFFFFF" />
 
         <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
             android:overScrollMode="never"
             android:scrollbars="none">
 
@@ -131,38 +160,32 @@
                 android:id="@+id/btnPanelHide"
                 style="@style/Glass.Button"
                 android:layout_width="0dp"
-                android:layout_marginEnd="4dp"
+                android:layout_marginEnd="6dp"
                 android:layout_weight="1"
-                android:minHeight="44dp"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
+                android:minHeight="46dp"
                 android:text="Tắt"
-                android:textSize="14sp" />
+                android:textSize="15sp" />
 
             <TextView
                 android:id="@+id/btnPanelSettings"
                 style="@style/Glass.Button"
                 android:layout_width="0dp"
-                android:layout_marginStart="4dp"
-                android:layout_marginEnd="4dp"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
                 android:layout_weight="1"
-                android:minHeight="44dp"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
+                android:minHeight="46dp"
                 android:text="Cài đặt"
-                android:textSize="14sp" />
+                android:textSize="15sp" />
 
             <TextView
                 android:id="@+id/btnPanelClose"
                 style="@style/Glass.Button"
                 android:layout_width="0dp"
-                android:layout_marginStart="4dp"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
-                android:minHeight="44dp"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
+                android:minHeight="46dp"
                 android:text="Đóng"
-                android:textSize="14sp" />
+                android:textSize="15sp" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

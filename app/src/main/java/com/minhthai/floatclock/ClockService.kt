@@ -60,6 +60,7 @@ class ClockService : Service() {
     private var timeView: TextClock? = null
     private var noteView: TextView? = null
     private var batteryView: TextView? = null
+    private var chipBg: GradientDrawable? = null
     private var batteryPct = -1
     private var charging = false
     private val batteryReceiver = object : android.content.BroadcastReceiver() {
@@ -110,7 +111,7 @@ class ClockService : Service() {
         val status = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
         batteryPct = if (level >= 0 && scale > 0) level * 100 / scale else -1
         charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == android.os.BatteryManager.BATTERY_STATUS_FULL
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
         applyStyle()
     }
 
@@ -216,9 +217,7 @@ class ClockService : Service() {
             setPadding(dp(18f), dp(8f), dp(18f), dp(8f))
             background = GradientDrawable().apply {
                 cornerRadius = dp(22f).toFloat()
-                setColor(0x33FFFFFF)
-                setStroke(dp(1f), 0x66FFFFFF)
-            }
+            }.also { chipBg = it }
         }
         val time = TextClock(themed).apply {
             typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -246,8 +245,8 @@ class ClockService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -276,6 +275,15 @@ class ClockService : Service() {
         val color = prefs.color
         val size = prefs.size.toFloat()
         val face = weightFace()
+
+        // Nền kính của viên đồng hồ: chữ sáng -> nền tối, chữ tối -> nền sáng; độ đặc theo "Độ mờ kính"
+        val lightText = ColorUtils.calculateLuminance(prefs.color) > 0.5
+        val bgA = prefs.glass * 255 / 100
+        chipBg?.setColor(ColorUtils.setAlphaComponent(if (lightText) 0xFF000000.toInt() else 0xFFFFFFFF.toInt(), bgA))
+        chipBg?.setStroke(
+            dp(1f),
+            ColorUtils.setAlphaComponent(if (lightText) 0xFFFFFFFF.toInt() else 0xFF000000.toInt(), min(bgA, 0x66))
+        )
 
         val fmt = if (prefs.seconds) "HH:mm:ss" else "HH:mm"
         tv.format24Hour = fmt
@@ -465,12 +473,24 @@ class ClockService : Service() {
         val tvOp = v.findViewById<TextView>(R.id.tvPanelOpacity)
         val sOp = v.findViewById<Slider>(R.id.sliderPanelOpacity)
         sOp.value = prefs.weight.toFloat().coerceIn(0f, 100f)
-        tvOp.text = "Độ đậm: ${prefs.weight}%"
+        tvOp.text = "Độ đậm chữ: ${prefs.weight}%"
         sOp.addOnSliderTouchListener(fade)
         sOp.addOnChangeListener { _, value, fromUser ->
             if (fromUser) {
                 prefs.weight = value.toInt()
-                tvOp.text = "Độ đậm: ${value.toInt()}%"
+                tvOp.text = "Độ đậm chữ: ${value.toInt()}%"
+            }
+        }
+
+        val tvGl = v.findViewById<TextView>(R.id.tvPanelGlass)
+        val sGl = v.findViewById<Slider>(R.id.sliderPanelGlass)
+        sGl.value = prefs.glass.toFloat().coerceIn(0f, 100f)
+        tvGl.text = "Độ mờ kính: ${prefs.glass}%"
+        sGl.addOnSliderTouchListener(fade)
+        sGl.addOnChangeListener { _, value, fromUser ->
+            if (fromUser) {
+                prefs.glass = value.toInt()
+                tvGl.text = "Độ mờ kính: ${value.toInt()}%"
             }
         }
 
@@ -501,7 +521,7 @@ class ClockService : Service() {
 
         // Kích thước: tối đa 1/2 chiều cao màn hình, nội dung dài thì cuộn
         val landscape = dm.widthPixels > dm.heightPixels
-        val w = if (landscape) (dm.widthPixels * 0.45f).toInt() else (dm.widthPixels * 0.92f).toInt()
+        val w = if (landscape) (dm.widthPixels * 0.5f).toInt() else (dm.widthPixels * 0.92f).toInt()
         v.measure(
             View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
@@ -513,7 +533,7 @@ class ClockService : Service() {
             h,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         )
         // Đặt bảng ở phía đối diện đồng hồ để vừa chỉnh vừa thấy kết quả

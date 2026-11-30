@@ -43,6 +43,11 @@ class Prefs(context: Context) {
         get() = sp.getInt(K_WEIGHT, 0).coerceIn(0, 100)
         set(v) = sp.edit().putInt(K_WEIGHT, v).apply()
 
+    /** "Độ mờ kính" = độ đặc của nền viên đồng hồ, 0..100 */
+    var glass: Int
+        get() = sp.getInt(K_GLASS, 40).coerceIn(0, 100)
+        set(v) = sp.edit().putInt(K_GLASS, v).apply()
+
     var showBattery: Boolean
         get() = sp.getBoolean(K_BATTERY, true)
         set(v) = sp.edit().putBoolean(K_BATTERY, v).apply()
@@ -78,6 +83,7 @@ class Prefs(context: Context) {
         const val K_COLOR = "color"
         const val K_SIZE = "size"
         const val K_WEIGHT = "weight"
+        const val K_GLASS = "glass"
         const val K_BLUR = "blur"
         const val K_BATTERY = "show_battery"
         const val K_SECONDS = "seconds"

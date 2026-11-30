@@ -192,11 +192,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         sliderOpacity.value = prefs.weight.toFloat().coerceIn(0f, 100f)
-        tvOpacity.text = "Độ đậm: ${prefs.weight}%"
+        tvOpacity.text = "Độ đậm chữ: ${prefs.weight}%"
         sliderOpacity.addOnChangeListener { _, v, fromUser ->
             if (fromUser) {
                 prefs.weight = v.toInt()
-                tvOpacity.text = "Độ đậm: ${v.toInt()}%"
+                tvOpacity.text = "Độ đậm chữ: ${v.toInt()}%"
+            }
+        }
+
+        val tvGlass = findViewById<TextView>(R.id.tvGlass)
+        val sliderGlass = findViewById<Slider>(R.id.sliderGlass)
+        sliderGlass.value = prefs.glass.toFloat().coerceIn(0f, 100f)
+        tvGlass.text = "Độ mờ kính: ${prefs.glass}%"
+        sliderGlass.addOnChangeListener { _, v, fromUser ->
+            if (fromUser) {
+                prefs.glass = v.toInt()
+                tvGlass.text = "Độ mờ kính: ${v.toInt()}%"
             }
         }
 
@@ -335,9 +346,9 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Khóa app trong đa nhiệm")
                 .setMessage(
                     "1. Mở màn hình đa nhiệm (vuốt từ dưới lên và giữ, hoặc nút đa nhiệm).\n" +
-                        "2. Nhấn giữ thẻ \"Đồng Hồ Nổi\" (hoặc chạm biểu tượng ⋮ trên thẻ).\n" +
-                        "3. Chọn biểu tượng ổ khóa để khóa.\n\n" +
-                        "Khi có ổ khóa, HyperOS sẽ không dọn app này khi bấm \"Xóa tất cả\"."
+                            "2. Nhấn giữ thẻ \"Đồng Hồ Nổi\" (hoặc chạm biểu tượng ⋮ trên thẻ).\n" +
+                            "3. Chọn biểu tượng ổ khóa để khóa.\n\n" +
+                            "Khi có ổ khóa, HyperOS sẽ không dọn app này khi bấm \"Xóa tất cả\"."
                 )
                 .setPositiveButton("Đã hiểu", null)
                 .show()

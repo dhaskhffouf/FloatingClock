@@ -165,18 +165,15 @@
                 app:thumbElevation="0dp"
                 app:trackColorActive="#FFFFFFFF"
                 app:trackColorInactive="#55FFFFFF"
-                app:trackHeight="6dp"
-            app:thumbWidth="24dp"
-            app:thumbHeight="24dp"
-            app:thumbTrackGapSize="0dp"
-            app:trackStopIndicatorSize="0dp"
-            app:tickVisible="false" />
+                app:trackHeight="4dp"
+                app:tickColorActive="#66FFFFFF"
+                app:tickColorInactive="#66FFFFFF" />
 
             <TextView
                 android:id="@+id/tvOpacity"
                 style="@style/Glass.Label"
                 android:layout_marginTop="8dp"
-                android:text="Độ đậm: 0%" />
+                android:text="Độ đậm chữ: 0%" />
 
             <com.google.android.material.slider.Slider
                 android:id="@+id/sliderOpacity"
@@ -192,12 +189,33 @@
                 app:thumbElevation="0dp"
                 app:trackColorActive="#FFFFFFFF"
                 app:trackColorInactive="#55FFFFFF"
-                app:trackHeight="6dp"
-            app:thumbWidth="24dp"
-            app:thumbHeight="24dp"
-            app:thumbTrackGapSize="0dp"
-            app:trackStopIndicatorSize="0dp"
-            app:tickVisible="false" />
+                app:trackHeight="4dp"
+                app:tickColorActive="#66FFFFFF"
+                app:tickColorInactive="#66FFFFFF" />
+
+            <TextView
+                android:id="@+id/tvGlass"
+                style="@style/Glass.Label"
+                android:layout_marginTop="8dp"
+                android:text="Độ mờ kính: 40%" />
+
+            <com.google.android.material.slider.Slider
+                android:id="@+id/sliderGlass"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:stepSize="5"
+                android:value="40"
+                android:valueFrom="0"
+                android:valueTo="100"
+                app:haloColor="#33FFFFFF"
+                app:labelBehavior="gone"
+                app:thumbColor="#FFFFFFFF"
+                app:thumbElevation="0dp"
+                app:trackColorActive="#FFFFFFFF"
+                app:trackColorInactive="#55FFFFFF"
+                app:trackHeight="4dp"
+                app:tickColorActive="#66FFFFFF"
+                app:tickColorInactive="#66FFFFFF" />
 
             <LinearLayout
                 android:layout_width="match_parent"
