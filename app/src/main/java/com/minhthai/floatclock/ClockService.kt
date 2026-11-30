@@ -1,0 +1,616 @@
+package com.minhthai.floatclock
+
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import android.util.TypedValue
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextClock
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import com.google.android.material.slider.Slider
+import java.util.Calendar
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Dịch vụ nền hiển thị đồng hồ nổi (overlay) kiểu kính mờ.
+ *  - Kéo để di chuyển, chạm 1 lần để tắt nhấp nháy, nhấn giữ để mở bảng chỉnh nhanh.
+ *  - Báo thức nhấp nháy kèm ghi chú.
+ */
+class ClockService : Service() {
+
+    private lateinit var wm: WindowManager
+    private lateinit var prefs: Prefs
+    private val handler = Handler(Looper.getMainLooper())
+    private val themed by lazy { ContextThemeWrapper(this, R.style.Theme_FloatClock) }
+    private val dm get() = resources.displayMetrics
+
+    // ---- Đồng hồ ----
+    private var chip: LinearLayout? = null
+    private var timeView: TextClock? = null
+    private var noteView: TextView? = null
+    private var batteryView: TextView? = null
+    private var batteryPct = -1
+    private var charging = false
+    private val batteryReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) = readBattery(i)
+    }
+    private var chipLp: WindowManager.LayoutParams? = null
+    private var blinkAnim: ObjectAnimator? = null
+    private var lastFiredKey: String? = null
+
+    // ---- Bảng chỉnh nhanh ----
+    private var panel: View? = null
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            Prefs.K_X, Prefs.K_Y, Prefs.K_ENABLED, Prefs.K_LAST_CHECK -> Unit
+            Prefs.K_ALARM_ON, Prefs.K_ALARM_H, Prefs.K_ALARM_M -> scheduleAlarm(this)
+            else -> applyStyle()
+        }
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            checkAlarm()
+            handler.postDelayed(this, 5_000)
+        }
+    }
+    private val autoStopBlink = Runnable { stopBlink() }
+    private val autoHidePanel = Runnable { hidePanel() }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        prefs = Prefs(this)
+        prefs.sp.registerOnSharedPreferenceChangeListener(prefListener)
+
+        val sticky = ContextCompat.registerReceiver(
+            this, batteryReceiver, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        if (sticky != null) readBattery(sticky)
+    }
+
+    private fun readBattery(i: Intent) {
+        val level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+        val scale = i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+        val status = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+        batteryPct = if (level >= 0 && scale > 0) level * 100 / scale else -1
+        charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        applyStyle()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startAsForeground()
+
+        if (intent?.action == ACTION_STOP) {
+            prefs.enabled = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!prefs.enabled || !Settings.canDrawOverlays(this)) {
+            prefs.enabled = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        ensureChip()
+        scheduleAlarm(this)
+        handler.removeCallbacks(tick)
+        handler.post(tick)
+        if (intent?.action == ACTION_ALARM) checkAlarm()
+        return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        hidePanel() // xoay màn hình: đóng bảng, giữ đồng hồ trong màn hình
+        val c = chip ?: return
+        val lp = chipLp ?: return
+        lp.x = lp.x.coerceIn(0, max(0, dm.widthPixels - c.width))
+        lp.y = lp.y.coerceIn(0, max(0, dm.heightPixels - c.height))
+        runCatching { wm.updateViewLayout(c, lp) }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // HyperOS hay giết app khi vuốt khỏi đa nhiệm -> hẹn khởi động lại sau 1,5s
+        if (prefs.enabled) scheduleRestart(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        prefs.sp.unregisterOnSharedPreferenceChangeListener(prefListener)
+        runCatching { unregisterReceiver(batteryReceiver) }
+        blinkAnim?.cancel()
+        hidePanel()
+        chip?.let { runCatching { wm.removeView(it) } }
+        chip = null
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ Foreground
+
+    private fun startAsForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Đồng hồ nổi", NotificationManager.IMPORTANCE_LOW).apply {
+                    setShowBadge(false)
+                }
+            )
+        }
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, ClockService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val n: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle("Đồng hồ nổi đang chạy")
+            .setContentText("Nhấn giữ đồng hồ để chỉnh nhanh · by Minh Thái")
+            .setContentIntent(open)
+            .addAction(0, "Tắt", stop)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+        val type = if (Build.VERSION.SDK_INT >= 34) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
+        }
+        ServiceCompat.startForeground(this, NOTIF_ID, n, type)
+    }
+
+    // ------------------------------------------------------------------ Đồng hồ
+
+    private fun dp(v: Float) = (v * dm.density).toInt()
+
+    private fun ensureChip() {
+        if (chip != null) {
+            applyStyle()
+            return
+        }
+        val root = LinearLayout(themed).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(18f), dp(8f), dp(18f), dp(8f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22f).toFloat()
+                setColor(0x33FFFFFF)
+                setStroke(dp(1f), 0x66FFFFFF)
+            }
+        }
+        val time = TextClock(themed).apply {
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+        }
+        val battery = TextView(themed).apply {
+            gravity = Gravity.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            visibility = View.GONE
+        }
+        val note = TextView(themed).apply {
+            gravity = Gravity.CENTER
+            maxWidth = dp(240f)
+            visibility = View.GONE
+            setPadding(0, dp(2f), 0, 0)
+        }
+        root.addView(time)
+        root.addView(battery)
+        root.addView(note)
+        batteryView = battery
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = if (prefs.x >= 0) prefs.x else dp(16f)
+            y = if (prefs.y >= 0) prefs.y else dp(40f)
+            if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+        chip = root
+        timeView = time
+        noteView = note
+        chipLp = lp
+        attachTouch(root)
+        applyStyle()
+        runCatching { wm.addView(root, lp) }.onFailure { Log.e(TAG, "addView lỗi", it) }
+    }
+
+    private fun applyStyle() {
+        val tv = timeView ?: return
+        val nv = noteView ?: return
+        val c = chip ?: return
+
+        val color = prefs.color
+        val size = prefs.size.toFloat()
+        val face = weightFace()
+
+        val fmt = if (prefs.seconds) "HH:mm:ss" else "HH:mm"
+        tv.format24Hour = fmt
+        tv.format12Hour = fmt
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+        tv.setTextColor(color)
+        tv.typeface = face
+
+        batteryView?.let { bv ->
+            if (prefs.showBattery && batteryPct >= 0) {
+                bv.text = (if (charging) "⚡" else "🔋") + " $batteryPct%"
+                bv.setTextSize(TypedValue.COMPLEX_UNIT_SP, max(10f, size * 0.5f))
+                bv.setTextColor(color)
+                bv.typeface = face
+                bv.visibility = View.VISIBLE
+            } else {
+                bv.visibility = View.GONE
+            }
+        }
+
+        nv.setTextSize(TypedValue.COMPLEX_UNIT_SP, max(11f, size * 0.55f))
+        nv.setTextColor(color)
+        nv.typeface = face
+        nv.text = prefs.note
+        nv.visibility = if (blinkAnim != null && prefs.note.isNotBlank()) View.VISIBLE else View.GONE
+
+        chipLp?.let { lp ->
+            applyBlur(lp, prefs.blur)
+            runCatching { wm.updateViewLayout(c, lp) }
+        }
+    }
+
+    /** Độ đậm 0..100 -> nét chữ 400..900 (Android 9+), thấp hơn thì chỉ có thường/đậm. */
+    private fun weightFace(): android.graphics.Typeface {
+        val w = prefs.weight
+        return if (Build.VERSION.SDK_INT >= 28) {
+            android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 400 + w * 5, false)
+        } else if (w >= 50) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+    }
+
+    private fun applyBlur(lp: WindowManager.LayoutParams, on: Boolean) {
+        if (Build.VERSION.SDK_INT < 31) return
+        if (on && wm.isCrossWindowBlurEnabled) {
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            lp.blurBehindRadius = 40
+        } else {
+            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            lp.blurBehindRadius = 0
+        }
+    }
+
+    /** Kéo = di chuyển · chạm = tắt nhấp nháy · giữ = mở bảng chỉnh nhanh. */
+    private fun attachTouch(v: View) {
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        var longFired = false
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+
+        val longPress = Runnable {
+            longFired = true
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            togglePanel()
+        }
+
+        v.setOnTouchListener { _, e ->
+            val lp = chipLp ?: return@setOnTouchListener false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX
+                    downY = e.rawY
+                    startX = lp.x
+                    startY = lp.y
+                    moved = false
+                    longFired = false
+                    handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (!moved && hypot(dx, dy) > slop) {
+                        moved = true
+                        handler.removeCallbacks(longPress)
+                    }
+                    if (moved) {
+                        lp.x = (startX + dx).toInt().coerceIn(0, max(0, dm.widthPixels - v.width))
+                        lp.y = (startY + dy).toInt().coerceIn(0, max(0, dm.heightPixels - v.height))
+                        runCatching { wm.updateViewLayout(v, lp) }
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(longPress)
+                    if (moved) {
+                        prefs.x = lp.x
+                        prefs.y = lp.y
+                    } else if (!longFired) {
+                        stopBlink()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(longPress)
+            }
+            true
+        }
+    }
+
+    // ------------------------------------------------------------------ Báo thức nhấp nháy
+
+    private fun checkAlarm() {
+        if (!prefs.alarmOn) return
+        val now = Calendar.getInstance()
+        val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        val target = prefs.alarmH * 60 + prefs.alarmM
+        val key = "${now.get(Calendar.YEAR)}-${now.get(Calendar.DAY_OF_YEAR)}-$target"
+        if (nowMin - target in 0..2 && key != lastFiredKey) {
+            lastFiredKey = key
+            startBlink()
+        }
+    }
+
+    private fun startBlink() {
+        ensureChip()
+        val c = chip ?: return
+        blinkAnim?.cancel()
+        blinkAnim = ObjectAnimator.ofFloat(c, View.ALPHA, 1f, 0.1f).apply {
+            duration = 450
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            start()
+        }
+        applyStyle()
+        handler.removeCallbacks(autoStopBlink)
+        handler.postDelayed(autoStopBlink, 10 * 60 * 1000L) // tự tắt sau 10 phút
+    }
+
+    private fun stopBlink() {
+        handler.removeCallbacks(autoStopBlink)
+        if (blinkAnim == null) return
+        blinkAnim?.cancel()
+        blinkAnim = null
+        chip?.alpha = 1f
+        applyStyle()
+    }
+
+    // ------------------------------------------------------------------ Bảng chỉnh nhanh (nhấn giữ)
+
+    private fun togglePanel() {
+        if (panel != null) hidePanel() else showPanel()
+    }
+
+    private fun bumpPanelTimer() {
+        handler.removeCallbacks(autoHidePanel)
+        handler.postDelayed(autoHidePanel, 15_000)
+    }
+
+    private fun showPanel() {
+        val v = LayoutInflater.from(themed).inflate(R.layout.panel_clock, null)
+
+        v.findViewById<TextView>(R.id.tvPanelCredit).text = "by Minh Thái · v${BuildConfig.VERSION_NAME}"
+
+        // Kéo thanh chỉnh -> bảng mờ đi để nhìn thấy đồng hồ / nội dung phía dưới
+        val fade = object : Slider.OnSliderTouchListener {
+            override fun onStartTrackingTouch(slider: Slider) {
+                handler.removeCallbacks(autoHidePanel)
+                v.animate().alpha(0.2f).setDuration(120).start()
+            }
+
+            override fun onStopTrackingTouch(slider: Slider) {
+                v.animate().alpha(1f).setDuration(120).start()
+                bumpPanelTimer()
+            }
+        }
+
+        val tvSize = v.findViewById<TextView>(R.id.tvPanelSize)
+        val sSize = v.findViewById<Slider>(R.id.sliderPanelSize)
+        sSize.value = prefs.size.toFloat().coerceIn(10f, 60f)
+        tvSize.text = "Cỡ chữ: ${prefs.size} sp"
+        sSize.addOnSliderTouchListener(fade)
+        sSize.addOnChangeListener { _, value, fromUser ->
+            if (fromUser) {
+                prefs.size = value.toInt()
+                tvSize.text = "Cỡ chữ: ${value.toInt()} sp"
+            }
+        }
+
+        val tvOp = v.findViewById<TextView>(R.id.tvPanelOpacity)
+        val sOp = v.findViewById<Slider>(R.id.sliderPanelOpacity)
+        sOp.value = prefs.weight.toFloat().coerceIn(0f, 100f)
+        tvOp.text = "Độ đậm: ${prefs.weight}%"
+        sOp.addOnSliderTouchListener(fade)
+        sOp.addOnChangeListener { _, value, fromUser ->
+            if (fromUser) {
+                prefs.weight = value.toInt()
+                tvOp.text = "Độ đậm: ${value.toInt()}%"
+            }
+        }
+
+        val swBat = v.findViewById<com.google.android.material.materialswitch.MaterialSwitch>(R.id.swPanelBattery)
+        swBat.isChecked = prefs.showBattery
+        swBat.setOnCheckedChangeListener { _, on ->
+            prefs.showBattery = on
+            bumpPanelTimer()
+        }
+
+        val colors = v.findViewById<LinearLayout>(R.id.panelColors)
+        Swatches.render(colors, prefs.color, 36, onPick = {
+            prefs.color = it
+            bumpPanelTimer()
+        })
+
+        v.findViewById<View>(R.id.btnPanelHide).setOnClickListener {
+            prefs.enabled = false
+            stopSelf()
+        }
+        v.findViewById<View>(R.id.btnPanelSettings).setOnClickListener {
+            hidePanel()
+            runCatching {
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        v.findViewById<View>(R.id.btnPanelClose).setOnClickListener { hidePanel() }
+
+        // Kích thước: tối đa 1/2 chiều cao màn hình, nội dung dài thì cuộn
+        val landscape = dm.widthPixels > dm.heightPixels
+        val w = if (landscape) (dm.widthPixels * 0.45f).toInt() else (dm.widthPixels * 0.92f).toInt()
+        v.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val h = min(v.measuredHeight, (dm.heightPixels * (if (landscape) 0.88f else 0.5f)).toInt())
+
+        val lp = WindowManager.LayoutParams(
+            w,
+            h,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        )
+        // Đặt bảng ở phía đối diện đồng hồ để vừa chỉnh vừa thấy kết quả
+        if (landscape) {
+            val clockCx = (chipLp?.x ?: 0) + (chip?.width ?: 0) / 2
+            val clockOnLeft = clockCx < dm.widthPixels / 2
+            lp.gravity = Gravity.CENTER_VERTICAL or (if (clockOnLeft) Gravity.END else Gravity.START)
+            lp.x = dp(24f)
+        } else {
+            val clockOnTop = (chipLp?.y ?: 0) < dm.heightPixels / 2
+            lp.gravity = (if (clockOnTop) Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL
+            lp.y = dp(56f)
+        }
+        runCatching { wm.addView(v, lp) }
+            .onSuccess {
+                panel = v
+                bumpPanelTimer()
+            }
+            .onFailure { Log.e(TAG, "show panel lỗi", it) }
+    }
+
+    private fun hidePanel() {
+        handler.removeCallbacks(autoHidePanel)
+        panel?.let { runCatching { wm.removeView(it) } }
+        panel = null
+    }
+
+    // ------------------------------------------------------------------ Companion
+
+    companion object {
+        private const val TAG = "ClockService"
+        private const val CHANNEL_ID = "clock_service"
+        private const val NOTIF_ID = 1001
+
+        const val ACTION_STOP = "com.minhthai.floatclock.STOP"
+        const val ACTION_ALARM = "com.minhthai.floatclock.ALARM"
+        const val ACTION_RESTART = "com.minhthai.floatclock.RESTART"
+
+        fun start(ctx: Context, action: String? = null) {
+            val i = Intent(ctx, ClockService::class.java).setAction(action)
+            try {
+                ContextCompat.startForegroundService(ctx, i)
+            } catch (e: Exception) {
+                Log.w(TAG, "Không start được service: ${e.message}")
+            }
+        }
+
+        fun stop(ctx: Context) {
+            ctx.stopService(Intent(ctx, ClockService::class.java))
+        }
+
+        private fun canExact(am: AlarmManager) =
+            Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+
+        private fun setWake(ctx: Context, am: AlarmManager, whenMs: Long, pi: PendingIntent) {
+            try {
+                if (canExact(am)) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, pi)
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, pi)
+                }
+            } catch (e: SecurityException) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, pi)
+            }
+        }
+
+        /** Hẹn báo thức kế tiếp (đánh thức app dù HyperOS đã dọn). */
+        fun scheduleAlarm(ctx: Context) {
+            val p = Prefs(ctx)
+            val am = ctx.getSystemService(AlarmManager::class.java)
+            val pi = PendingIntent.getBroadcast(
+                ctx, 10,
+                Intent(ctx, ClockReceiver::class.java).setAction(ACTION_ALARM),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            if (!p.alarmOn) {
+                am.cancel(pi)
+                return
+            }
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, p.alarmH)
+                set(Calendar.MINUTE, p.alarmM)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
+            }
+            setWake(ctx, am, cal.timeInMillis, pi)
+        }
+
+        fun scheduleRestart(ctx: Context, delayMs: Long = 1_500) {
+            val am = ctx.getSystemService(AlarmManager::class.java)
+            val pi = PendingIntent.getBroadcast(
+                ctx, 11,
+                Intent(ctx, ClockReceiver::class.java).setAction(ACTION_RESTART),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            setWake(ctx, am, System.currentTimeMillis() + delayMs, pi)
+        }
+    }
+}
