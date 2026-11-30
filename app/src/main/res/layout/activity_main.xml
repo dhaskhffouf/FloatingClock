@@ -165,9 +165,12 @@
                 app:thumbElevation="0dp"
                 app:trackColorActive="#FFFFFFFF"
                 app:trackColorInactive="#55FFFFFF"
-                app:trackHeight="4dp"
-                app:tickColorActive="#66FFFFFF"
-                app:tickColorInactive="#66FFFFFF" />
+                app:thumbHeight="24dp"
+                app:thumbTrackGapSize="0dp"
+                app:thumbWidth="24dp"
+                app:tickVisible="false"
+                app:trackHeight="6dp"
+                app:trackStopIndicatorSize="0dp" />
 
             <TextView
                 android:id="@+id/tvOpacity"
@@ -189,9 +192,12 @@
                 app:thumbElevation="0dp"
                 app:trackColorActive="#FFFFFFFF"
                 app:trackColorInactive="#55FFFFFF"
-                app:trackHeight="4dp"
-                app:tickColorActive="#66FFFFFF"
-                app:tickColorInactive="#66FFFFFF" />
+                app:thumbHeight="24dp"
+                app:thumbTrackGapSize="0dp"
+                app:thumbWidth="24dp"
+                app:tickVisible="false"
+                app:trackHeight="6dp"
+                app:trackStopIndicatorSize="0dp" />
 
             <TextView
                 android:id="@+id/tvGlass"
@@ -211,11 +217,14 @@
                 app:labelBehavior="gone"
                 app:thumbColor="#FFFFFFFF"
                 app:thumbElevation="0dp"
+                app:thumbHeight="24dp"
+                app:thumbTrackGapSize="0dp"
+                app:thumbWidth="24dp"
+                app:tickVisible="false"
                 app:trackColorActive="#FFFFFFFF"
                 app:trackColorInactive="#55FFFFFF"
-                app:trackHeight="4dp"
-                app:tickColorActive="#66FFFFFF"
-                app:tickColorInactive="#66FFFFFF" />
+                app:trackHeight="6dp"
+                app:trackStopIndicatorSize="0dp" />
 
             <LinearLayout
                 android:layout_width="match_parent"

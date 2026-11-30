@@ -441,11 +441,13 @@ class ClockService : Service() {
     }
 
     private fun showPanel() {
-        val v = LayoutInflater.from(themed).inflate(R.layout.panel_clock, null)
+        val landscape = dm.widthPixels > dm.heightPixels
+        val v = LayoutInflater.from(themed)
+            .inflate(if (landscape) R.layout.panel_clock_land else R.layout.panel_clock, null)
 
         v.findViewById<TextView>(R.id.tvPanelCredit).text = "by Minh Thái · v${BuildConfig.VERSION_NAME}"
 
-        // Kéo thanh chỉnh -> bảng mờ đi để nhìn thấy đồng hồ / nội dung phía dưới
+        // Kéo thanh chỉnh -> bảng mờ đi để thấy đồng hồ / nội dung phía dưới
         val fade = object : Slider.OnSliderTouchListener {
             override fun onStartTrackingTouch(slider: Slider) {
                 handler.removeCallbacks(autoHidePanel)
@@ -458,40 +460,30 @@ class ClockService : Service() {
             }
         }
 
-        val tvSize = v.findViewById<TextView>(R.id.tvPanelSize)
-        val sSize = v.findViewById<Slider>(R.id.sliderPanelSize)
-        sSize.value = prefs.size.toFloat().coerceIn(10f, 60f)
-        tvSize.text = "Cỡ chữ: ${prefs.size} sp"
-        sSize.addOnSliderTouchListener(fade)
-        sSize.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) {
-                prefs.size = value.toInt()
-                tvSize.text = "Cỡ chữ: ${value.toInt()} sp"
+        fun bind(tvId: Int, sId: Int, title: String, unit: String, value: Int, lo: Float, hi: Float, set: (Int) -> Unit) {
+            val tv = v.findViewById<TextView>(tvId)
+            val s = v.findViewById<Slider>(sId)
+            s.value = value.toFloat().coerceIn(lo, hi)
+            tv.text = "$title: $value$unit"
+            s.addOnSliderTouchListener(fade)
+            s.addOnChangeListener { _, x, fromUser ->
+                if (fromUser) {
+                    set(x.toInt())
+                    tv.text = "$title: ${x.toInt()}$unit"
+                }
             }
         }
-
-        val tvOp = v.findViewById<TextView>(R.id.tvPanelOpacity)
-        val sOp = v.findViewById<Slider>(R.id.sliderPanelOpacity)
-        sOp.value = prefs.weight.toFloat().coerceIn(0f, 100f)
-        tvOp.text = "Độ đậm chữ: ${prefs.weight}%"
-        sOp.addOnSliderTouchListener(fade)
-        sOp.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) {
-                prefs.weight = value.toInt()
-                tvOp.text = "Độ đậm chữ: ${value.toInt()}%"
-            }
+        bind(R.id.tvPanelSize, R.id.sliderPanelSize, "Cỡ chữ", " sp", prefs.size, 10f, 60f) { prefs.size = it }
+        bind(R.id.tvPanelOpacity, R.id.sliderPanelOpacity, "Độ đậm chữ", "%", prefs.weight, 0f, 100f) { prefs.weight = it }
+        // Nền của chính bảng cũng đổi độ mờ theo thanh "Độ mờ kính"
+        fun applyPanelGlass() {
+            (v.background?.mutate() as? GradientDrawable)
+                ?.setColor(android.graphics.Color.argb(prefs.glass * 255 / 100, 0x20, 0x22, 0x28))
         }
-
-        val tvGl = v.findViewById<TextView>(R.id.tvPanelGlass)
-        val sGl = v.findViewById<Slider>(R.id.sliderPanelGlass)
-        sGl.value = prefs.glass.toFloat().coerceIn(0f, 100f)
-        tvGl.text = "Độ mờ kính: ${prefs.glass}%"
-        sGl.addOnSliderTouchListener(fade)
-        sGl.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) {
-                prefs.glass = value.toInt()
-                tvGl.text = "Độ mờ kính: ${value.toInt()}%"
-            }
+        applyPanelGlass()
+        bind(R.id.tvPanelGlass, R.id.sliderPanelGlass, "Độ mờ kính", "%", prefs.glass, 0f, 100f) {
+            prefs.glass = it
+            applyPanelGlass()
         }
 
         val swBat = v.findViewById<com.google.android.material.materialswitch.MaterialSwitch>(R.id.swPanelBattery)
@@ -502,7 +494,7 @@ class ClockService : Service() {
         }
 
         val colors = v.findViewById<LinearLayout>(R.id.panelColors)
-        Swatches.render(colors, prefs.color, 36, onPick = {
+        Swatches.render(colors, prefs.color, if (landscape) 34 else 36, onPick = {
             prefs.color = it
             bumpPanelTimer()
         })
@@ -519,18 +511,10 @@ class ClockService : Service() {
         }
         v.findViewById<View>(R.id.btnPanelClose).setOnClickListener { hidePanel() }
 
-        // Kích thước: tối đa 1/2 chiều cao màn hình, nội dung dài thì cuộn
-        val landscape = dm.widthPixels > dm.heightPixels
-        val w = if (landscape) (dm.widthPixels * 0.5f).toInt() else (dm.widthPixels * 0.92f).toInt()
-        v.measure(
-            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        )
-        val h = min(v.measuredHeight, (dm.heightPixels * (if (landscape) 0.88f else 0.5f)).toInt())
-
+        val w = if (landscape) (dm.widthPixels * 0.72f).toInt() else (dm.widthPixels * 0.92f).toInt()
         val lp = WindowManager.LayoutParams(
             w,
-            h,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
@@ -547,6 +531,7 @@ class ClockService : Service() {
             lp.gravity = (if (clockOnTop) Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL
             lp.y = dp(56f)
         }
+
         runCatching { wm.addView(v, lp) }
             .onSuccess {
                 panel = v
