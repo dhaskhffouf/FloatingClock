@@ -493,6 +493,29 @@ class ClockService : Service() {
             bumpPanelTimer()
         }
 
+        // Công tắc "Hiện giây": thêm ngay dưới công tắc pin, mượn kiểu chữ và lề của công tắc pin
+        runCatching {
+            val parent = swBat.parent as android.view.ViewGroup
+            val swSec = com.google.android.material.materialswitch.MaterialSwitch(themed).apply {
+                text = "Hiện giây"
+                setTextColor(swBat.textColors)
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, swBat.textSize)
+                typeface = swBat.typeface
+                isChecked = prefs.seconds
+                setOnCheckedChangeListener { _, on ->
+                    prefs.seconds = on // service tự cập nhật đồng hồ qua prefListener
+                    bumpPanelTimer()
+                }
+            }
+            val src = swBat.layoutParams
+            val lp2: android.view.ViewGroup.LayoutParams = when (src) {
+                is LinearLayout.LayoutParams -> LinearLayout.LayoutParams(src)
+                is android.view.ViewGroup.MarginLayoutParams -> android.view.ViewGroup.MarginLayoutParams(src)
+                else -> android.view.ViewGroup.LayoutParams(src)
+            }
+            parent.addView(swSec, parent.indexOfChild(swBat) + 1, lp2)
+        }.onFailure { Log.w(TAG, "Không thêm được công tắc giây: ${it.message}") }
+
         val colors = v.findViewById<LinearLayout>(R.id.panelColors)
         Swatches.render(colors, prefs.color, if (landscape) 34 else 36, onPick = {
             prefs.color = it
