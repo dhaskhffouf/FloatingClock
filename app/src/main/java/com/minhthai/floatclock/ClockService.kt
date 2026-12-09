@@ -314,6 +314,24 @@ class ClockService : Service() {
             applyBlur(lp, prefs.blur)
             runCatching { wm.updateViewLayout(c, lp) }
         }
+        // Bật/tắt giây, đổi cỡ chữ... làm chữ đổi kích thước: đo lại sau khi chữ đã cập nhật
+        c.requestLayout()
+        c.post { fitChip() }
+    }
+
+    /** Đo lại khung đồng hồ theo chữ hiện tại, ôm vừa chữ và giữ trong màn hình. */
+    private fun fitChip() {
+        val c = chip ?: return
+        val lp = chipLp ?: return
+        c.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        lp.width = WindowManager.LayoutParams.WRAP_CONTENT
+        lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+        lp.x = lp.x.coerceIn(0, max(0, dm.widthPixels - c.measuredWidth))
+        lp.y = lp.y.coerceIn(0, max(0, dm.heightPixels - c.measuredHeight))
+        runCatching { wm.updateViewLayout(c, lp) }
     }
 
     /** Độ đậm 0..100 -> nét chữ 400..900 (Android 9+), thấp hơn thì chỉ có thường/đậm. */
@@ -498,7 +516,7 @@ class ClockService : Service() {
             val parent = swBat.parent as android.view.ViewGroup
             val swSec = com.google.android.material.materialswitch.MaterialSwitch(themed).apply {
                 text = "Hiện giây"
-                setTextColor(swBat.textColors)
+                setTextColor(android.graphics.Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, swBat.textSize)
                 typeface = swBat.typeface
                 isChecked = prefs.seconds
