@@ -319,18 +319,28 @@ class ClockService : Service() {
         c.post { fitChip() }
     }
 
-    /** Đo lại khung đồng hồ theo chữ hiện tại, ôm vừa chữ và giữ trong màn hình. */
+    /**
+     * Khung đồng hồ ôm vừa chữ: độ rộng giờ tính theo định dạng hiện tại (có hoặc không giây),
+     * rồi đặt kích thước cửa sổ đúng bằng khung đã đo và giữ nó trong màn hình.
+     */
     private fun fitChip() {
         val c = chip ?: return
         val lp = chipLp ?: return
+        val tv = timeView ?: return
+
+        tv.fontFeatureSettings = "tnum" // chữ số đều nhau, khung không rung mỗi giây
+        tv.gravity = Gravity.CENTER_HORIZONTAL
+        val sample = if (prefs.seconds) "88:88:88" else "88:88"
+        tv.minWidth = kotlin.math.ceil(tv.paint.measureText(sample).toDouble()).toInt()
+
         c.measure(
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
-        lp.width = WindowManager.LayoutParams.WRAP_CONTENT
-        lp.height = WindowManager.LayoutParams.WRAP_CONTENT
-        lp.x = lp.x.coerceIn(0, max(0, dm.widthPixels - c.measuredWidth))
-        lp.y = lp.y.coerceIn(0, max(0, dm.heightPixels - c.measuredHeight))
+        lp.width = c.measuredWidth
+        lp.height = c.measuredHeight
+        lp.x = lp.x.coerceIn(0, max(0, dm.widthPixels - lp.width))
+        lp.y = lp.y.coerceIn(0, max(0, dm.heightPixels - lp.height))
         runCatching { wm.updateViewLayout(c, lp) }
     }
 
