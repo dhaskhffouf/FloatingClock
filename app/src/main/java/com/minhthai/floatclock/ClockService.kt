@@ -550,12 +550,12 @@ class ClockService : Service() {
         }
     }
 
-    /** Toạ độ của 1 trong 4 góc, chừa lề 12dp và tránh tai thỏ/camera. */
+    /** Toạ độ của 1 trong 4 góc, ép sát mép màn hình (chỉ chừa chỗ cho tai thỏ/camera). */
     private fun cornerPos(right: Boolean, bottom: Boolean): Pair<Int, Int> {
         val c = chip
         val w = c?.width ?: 0
         val h = c?.height ?: 0
-        val m = dp(12f)
+        val m = 0 // ép sát hẳn vào góc
         val cut = if (Build.VERSION.SDK_INT >= 28) c?.rootWindowInsets?.displayCutout else null
         val l = m + (cut?.safeInsetLeft ?: 0)
         val r = m + (cut?.safeInsetRight ?: 0)
