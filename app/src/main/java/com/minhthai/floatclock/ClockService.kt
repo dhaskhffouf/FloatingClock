@@ -12,7 +12,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -41,6 +44,7 @@ import java.util.Calendar
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Dịch vụ nền hiển thị đồng hồ nổi (overlay) kiểu kính mờ.
@@ -70,12 +74,47 @@ class ClockService : Service() {
     private var blinkAnim: ObjectAnimator? = null
     private var lastFiredKey: String? = null
 
+    // ---- Tay nắm thu phóng + tự vào góc khi xoay ngang ----
+    private var handleShown = false
+    private var resizing = false
+    private var landscape = false
+    private var moveAnim: ValueAnimator? = null
+    private val hideHandle = Runnable { if (!resizing) setHandle(false) }
+
+    /** Cung tròn nhỏ ở góc dưới-phải (giống tay nắm thu phóng thư mục), vẽ đè lên đồng hồ. */
+    private val handleDrawable = object : android.graphics.drawable.Drawable() {
+        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun draw(canvas: Canvas) {
+            if (!handleShown) return
+            val b = bounds
+            val r = dp(9f).toFloat()
+            val cx = b.right - dp(17f).toFloat()
+            val cy = b.bottom - dp(17f).toFloat()
+            val box = RectF(cx - r, cy - r, cx + r, cy + r)
+            ring.strokeWidth = dp(4.5f).toFloat()
+            ring.color = 0x66000000
+            canvas.drawArc(box, 0f, 90f, false, ring)
+            ring.strokeWidth = dp(2.5f).toFloat()
+            ring.color = 0xFFFFFFFF.toInt()
+            canvas.drawArc(box, 0f, 90f, false, ring)
+        }
+
+        override fun setAlpha(alpha: Int) {}
+        override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {}
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
     // ---- Bảng chỉnh nhanh ----
     private var panel: View? = null
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
-            Prefs.K_X, Prefs.K_Y, Prefs.K_ENABLED, Prefs.K_LAST_CHECK -> Unit
+            Prefs.K_X, Prefs.K_Y, Prefs.K_ENABLED, Prefs.K_LAST_CHECK, "port_x", "port_y" -> Unit
             Prefs.K_ALARM_ON, Prefs.K_ALARM_H, Prefs.K_ALARM_M -> scheduleAlarm(this)
             else -> applyStyle()
         }
@@ -97,6 +136,8 @@ class ClockService : Service() {
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = Prefs(this)
         prefs.sp.registerOnSharedPreferenceChangeListener(prefListener)
+        landscape = resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
         val sticky = ContextCompat.registerReceiver(
             this, batteryReceiver, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED),
@@ -142,9 +183,37 @@ class ClockService : Service() {
         hidePanel() // xoay màn hình: đóng bảng, giữ đồng hồ trong màn hình
         val c = chip ?: return
         val lp = chipLp ?: return
-        lp.x = lp.x.coerceIn(0, max(0, dm.widthPixels - c.width))
-        lp.y = lp.y.coerceIn(0, max(0, dm.heightPixels - c.height))
-        runCatching { wm.updateViewLayout(c, lp) }
+        val nowLandscape = newConfig.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val maxX = max(0, dm.widthPixels - c.width)
+        val maxY = max(0, dm.heightPixels - c.height)
+
+        if (nowLandscape && !landscape) {
+            // Dọc -> ngang: nhớ chỗ cũ rồi nhảy về góc gần nhất
+            landscape = true
+            prefs.sp.edit().putInt("port_x", lp.x).putInt("port_y", lp.y).apply()
+            val pw = min(dm.widthPixels, dm.heightPixels).toFloat()
+            val ph = max(dm.widthPixels, dm.heightPixels).toFloat()
+            val right = (lp.x + c.width / 2f) / pw > 0.5f
+            val bottom = (lp.y + c.height / 2f) / ph > 0.5f
+            lp.x = lp.x.coerceIn(0, maxX)
+            lp.y = lp.y.coerceIn(0, maxY)
+            c.post {
+                val (x, y) = cornerPos(right, bottom)
+                animateTo(x, y)
+            }
+        } else if (!nowLandscape && landscape) {
+            // Ngang -> dọc: về đúng vị trí cũ
+            landscape = false
+            val px = prefs.sp.getInt("port_x", prefs.x).let { if (it >= 0) it else dp(16f) }
+            val py = prefs.sp.getInt("port_y", prefs.y).let { if (it >= 0) it else dp(40f) }
+            lp.x = lp.x.coerceIn(0, maxX)
+            lp.y = lp.y.coerceIn(0, maxY)
+            animateTo(px.coerceIn(0, maxX), py.coerceIn(0, maxY))
+        } else {
+            lp.x = lp.x.coerceIn(0, maxX)
+            lp.y = lp.y.coerceIn(0, maxY)
+            runCatching { wm.updateViewLayout(c, lp) }
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -262,6 +331,7 @@ class ClockService : Service() {
         timeView = time
         noteView = note
         chipLp = lp
+        root.foreground = handleDrawable
         attachTouch(root)
         applyStyle()
         runCatching { wm.addView(root, lp) }.onFailure { Log.e(TAG, "addView lỗi", it) }
@@ -363,12 +433,67 @@ class ClockService : Service() {
         }
     }
 
-    /** Kéo = di chuyển · chạm = tắt nhấp nháy · giữ = mở bảng chỉnh nhanh. */
+    private fun setHandle(show: Boolean) {
+        handler.removeCallbacks(hideHandle)
+        handleShown = show
+        chip?.invalidate()
+        if (show) handler.postDelayed(hideHandle, 3_000)
+    }
+
+    private fun animateTo(x: Int, y: Int) {
+        val c = chip ?: return
+        val lp = chipLp ?: return
+        moveAnim?.cancel()
+        val x0 = lp.x
+        val y0 = lp.y
+        moveAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                lp.x = (x0 + (x - x0) * t).toInt()
+                lp.y = (y0 + (y - y0) * t).toInt()
+                runCatching { wm.updateViewLayout(c, lp) }
+            }
+            start()
+        }
+    }
+
+    /** Toạ độ của 1 trong 4 góc, chừa lề 12dp và tránh tai thỏ/camera. */
+    private fun cornerPos(right: Boolean, bottom: Boolean): Pair<Int, Int> {
+        val c = chip
+        val w = c?.width ?: 0
+        val h = c?.height ?: 0
+        val m = dp(12f)
+        val cut = if (Build.VERSION.SDK_INT >= 28) c?.rootWindowInsets?.displayCutout else null
+        val l = m + (cut?.safeInsetLeft ?: 0)
+        val r = m + (cut?.safeInsetRight ?: 0)
+        val t = m + (cut?.safeInsetTop ?: 0)
+        val b = m + (cut?.safeInsetBottom ?: 0)
+        val x = if (right) dm.widthPixels - w - r else l
+        val y = if (bottom) dm.heightPixels - h - b else t
+        return max(0, x) to max(0, y)
+    }
+
+    private fun snapNearestCorner() {
+        val c = chip ?: return
+        val lp = chipLp ?: return
+        val cx = lp.x + c.width / 2f
+        val cy = lp.y + c.height / 2f
+        val (x, y) = cornerPos(cx > dm.widthPixels / 2f, cy > dm.heightPixels / 2f)
+        animateTo(x, y)
+    }
+
+    /**
+     * Kéo = di chuyển · chạm = tắt nhấp nháy + hiện tay nắm · kéo tay nắm góc dưới-phải = thu phóng ·
+     * giữ = mở bảng chỉnh nhanh. Xoay ngang: thả tay là đồng hồ hít vào góc gần nhất.
+     */
     private fun attachTouch(v: View) {
         var downX = 0f
         var downY = 0f
         var startX = 0
         var startY = 0
+        var startSize = 10
+        var startW = 1f
         var moved = false
         var longFired = false
         val slop = ViewConfiguration.get(this).scaledTouchSlop
@@ -389,31 +514,61 @@ class ClockService : Service() {
                     startY = lp.y
                     moved = false
                     longFired = false
-                    handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                    moveAnim?.cancel()
+                    val zone = min(dp(34f), min(v.width, v.height) / 2)
+                    if (handleShown && e.x > v.width - zone && e.y > v.height - zone) {
+                        resizing = true
+                        startSize = prefs.size
+                        startW = max(1, v.width).toFloat()
+                        handler.removeCallbacks(hideHandle)
+                    } else {
+                        resizing = false
+                        setHandle(true)
+                        handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                    }
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = e.rawX - downX
-                    val dy = e.rawY - downY
-                    if (!moved && hypot(dx, dy) > slop) {
-                        moved = true
-                        handler.removeCallbacks(longPress)
-                    }
-                    if (moved) {
-                        lp.x = (startX + dx).toInt().coerceIn(0, max(0, dm.widthPixels - v.width))
-                        lp.y = (startY + dy).toInt().coerceIn(0, max(0, dm.heightPixels - v.height))
-                        runCatching { wm.updateViewLayout(v, lp) }
+                    if (resizing) {
+                        val d = ((e.rawX - downX) + (e.rawY - downY)) / 2f
+                        val ns = (startSize * (startW + d) / startW).roundToInt().coerceIn(10, 60)
+                        if (ns != prefs.size) prefs.size = ns
+                    } else {
+                        val dx = e.rawX - downX
+                        val dy = e.rawY - downY
+                        if (!moved && hypot(dx, dy) > slop) {
+                            moved = true
+                            handler.removeCallbacks(longPress)
+                        }
+                        if (moved) {
+                            lp.x = (startX + dx).toInt().coerceIn(0, max(0, dm.widthPixels - v.width))
+                            lp.y = (startY + dy).toInt().coerceIn(0, max(0, dm.heightPixels - v.height))
+                            runCatching { wm.updateViewLayout(v, lp) }
+                        }
                     }
                 }
                 MotionEvent.ACTION_UP -> {
                     handler.removeCallbacks(longPress)
-                    if (moved) {
-                        prefs.x = lp.x
-                        prefs.y = lp.y
+                    if (resizing) {
+                        resizing = false
+                        setHandle(true)
+                    } else if (moved) {
+                        if (landscape) {
+                            snapNearestCorner() // ngang: hít vào góc, không ghi đè vị trí dọc
+                        } else {
+                            prefs.x = lp.x
+                            prefs.y = lp.y
+                        }
                     } else if (!longFired) {
                         stopBlink()
                     }
                 }
-                MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(longPress)
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(longPress)
+                    if (resizing) {
+                        resizing = false
+                        setHandle(true)
+                    }
+                }
             }
             true
         }
@@ -541,6 +696,8 @@ class ClockService : Service() {
                 is android.view.ViewGroup.MarginLayoutParams -> android.view.ViewGroup.MarginLayoutParams(src)
                 else -> android.view.ViewGroup.LayoutParams(src)
             }
+            // Chừa khoảng trống giữa công tắc pin và nhãn "Hiện giây" để không dính vào nhau
+            (lp2 as? android.view.ViewGroup.MarginLayoutParams)?.marginStart = dp(16f)
             parent.addView(swSec, parent.indexOfChild(swBat) + 1, lp2)
         }.onFailure { Log.w(TAG, "Không thêm được công tắc giây: ${it.message}") }
 
