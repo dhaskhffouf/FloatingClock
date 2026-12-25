@@ -785,70 +785,33 @@ class ClockService : Service() {
             bumpPanelTimer()
         }
 
-        // Công tắc "Hiện giây": thêm ngay dưới công tắc pin, mượn kiểu chữ và lề của công tắc pin
-        runCatching {
-            val parent = swBat.parent as android.view.ViewGroup
-            val swSec = com.google.android.material.materialswitch.MaterialSwitch(themed).apply {
-                text = "Hiện giây"
-                setTextColor(android.graphics.Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, swBat.textSize)
-                typeface = swBat.typeface
-                isChecked = prefs.seconds
-                setOnCheckedChangeListener { _, on ->
-                    prefs.seconds = on // service tự cập nhật đồng hồ qua prefListener
-                    bumpPanelTimer()
-                }
+        // Công tắc "Hiện giây"
+        v.findViewById<com.google.android.material.materialswitch.MaterialSwitch>(R.id.swPanelSeconds).apply {
+            isChecked = prefs.seconds
+            setOnCheckedChangeListener { _, on ->
+                prefs.seconds = on // service tự cập nhật đồng hồ qua prefListener
+                bumpPanelTimer()
             }
-            val src = swBat.layoutParams
-            val lp2: android.view.ViewGroup.LayoutParams = when (src) {
-                is LinearLayout.LayoutParams -> LinearLayout.LayoutParams(src)
-                is android.view.ViewGroup.MarginLayoutParams -> android.view.ViewGroup.MarginLayoutParams(src)
-                else -> android.view.ViewGroup.LayoutParams(src)
-            }
-            // Chừa khoảng trống giữa công tắc pin và nhãn "Hiện giây" để không dính vào nhau
-            (lp2 as? android.view.ViewGroup.MarginLayoutParams)?.marginStart = dp(16f)
-            parent.addView(swSec, parent.indexOfChild(swBat) + 1, lp2)
-        }.onFailure { Log.w(TAG, "Không thêm được công tắc giây: ${it.message}") }
+        }
 
-        // Hàng gọn: đổi phông chữ (chạm để chuyển kiểu) + mở danh sách app tự ẩn
-        runCatching {
-            val parent = swBat.parent as android.view.ViewGroup
-            fun smallBtn(label: String, onClick: (TextView) -> Unit): TextView = TextView(themed).apply {
-                text = label
-                setTextColor(android.graphics.Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                gravity = Gravity.CENTER
-                setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(16f).toFloat()
-                    setColor(0x33FFFFFF)
-                }
-                setOnClickListener {
-                    onClick(this)
-                    bumpPanelTimer()
-                }
-            }
-            val row = LinearLayout(themed).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16f), dp(4f), dp(16f), dp(4f))
-            }
-            val bFont = smallBtn("Phông: ${fontFamilies[fontIdx()].first}") { b ->
+        // Đổi phông chữ (chạm để chuyển kiểu)
+        v.findViewById<TextView>(R.id.btnPanelFont).apply {
+            text = "Phông: ${fontFamilies[fontIdx()].first}"
+            setOnClickListener {
                 val n = (fontIdx() + 1) % fontFamilies.size
                 prefs.sp.edit().putInt("font", n).apply() // prefListener tự áp dụng
-                b.text = "Phông: ${fontFamilies[n].first}"
+                text = "Phông: ${fontFamilies[n].first}"
+                bumpPanelTimer()
             }
-            val bApps = smallBtn("Ẩn theo app…") {
-                hidePanel()
-                runCatching {
-                    startActivity(Intent(this, AppPickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
+        }
+
+        // Mở danh sách app tự ẩn đồng hồ
+        v.findViewById<View>(R.id.btnPanelApps).setOnClickListener {
+            hidePanel()
+            runCatching {
+                startActivity(Intent(this, AppPickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-            row.addView(bFont, LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(View(themed), LinearLayout.LayoutParams(dp(10f), 1))
-            row.addView(bApps, LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            parent.addView(row, min(parent.childCount, parent.indexOfChild(swBat) + 2))
-        }.onFailure { Log.w(TAG, "Không thêm được hàng phông/ẩn theo app: ${it.message}") }
+        }
 
         val colors = v.findViewById<LinearLayout>(R.id.panelColors)
         Swatches.render(colors, prefs.color, if (landscape) 34 else 36, onPick = {
