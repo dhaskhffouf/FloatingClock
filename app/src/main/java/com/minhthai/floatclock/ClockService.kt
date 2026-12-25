@@ -160,8 +160,7 @@ class ClockService : Service() {
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = Prefs(this)
         prefs.sp.registerOnSharedPreferenceChangeListener(prefListener)
-        landscape = resources.configuration.orientation ==
-                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        landscape = screenW() > screenH()
 
         val sticky = ContextCompat.registerReceiver(
             this, batteryReceiver, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED),
@@ -207,35 +206,55 @@ class ClockService : Service() {
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         hidePanel() // xoay màn hình: đóng bảng, giữ đồng hồ trong màn hình
-        val c = chip ?: return
-        val lp = chipLp ?: return
-        val nowLandscape = newConfig.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        val maxX = max(0, dm.widthPixels - c.width)
-        val maxY = max(0, dm.heightPixels - c.height)
+        // Kích thước màn hình có thể cập nhật chậm sau khi xoay -> kiểm tra ngay và kiểm tra lại sau ít phút
+        handler.removeCallbacks(syncOrientation)
+        syncOrientation.run()
+        handler.postDelayed(syncOrientation, 200)
+        handler.postDelayed(syncOrientation, 600)
+    }
+
+    /** Kích thước màn hình thật theo chiều hiện tại (không phụ thuộc số liệu cũ của Resources). */
+    private fun screenW(): Int = screenSize().first
+    private fun screenH(): Int = screenSize().second
+
+    private fun screenSize(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val b = wm.maximumWindowMetrics.bounds
+            if (b.width() > 0 && b.height() > 0) return b.width() to b.height()
+        }
+        val m = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(m)
+        return m.widthPixels to m.heightPixels
+    }
+
+    private val syncOrientation = Runnable {
+        val c = chip ?: return@Runnable
+        val lp = chipLp ?: return@Runnable
+        if (hiddenByApp) return@Runnable
+        val sw = screenW()
+        val sh = screenH()
+        val nowLandscape = sw > sh
+        val maxX = max(0, sw - c.width)
+        val maxY = max(0, sh - c.height)
 
         if (nowLandscape && !landscape) {
-            // Dọc -> ngang: nhớ chỗ cũ rồi nhảy về góc gần nhất
+            // Dọc -> ngang: nhớ chỗ cũ rồi ép sát vào góc gần nhất
             landscape = true
             prefs.sp.edit().putInt("port_x", lp.x).putInt("port_y", lp.y).apply()
-            val pw = min(dm.widthPixels, dm.heightPixels).toFloat()
-            val ph = max(dm.widthPixels, dm.heightPixels).toFloat()
+            val pw = min(sw, sh).toFloat()
+            val ph = max(sw, sh).toFloat()
             val right = (lp.x + c.width / 2f) / pw > 0.5f
             val bottom = (lp.y + c.height / 2f) / ph > 0.5f
-            lp.x = lp.x.coerceIn(0, maxX)
-            lp.y = lp.y.coerceIn(0, maxY)
-            c.post {
-                val (x, y) = cornerPos(right, bottom)
-                animateTo(x, y)
-            }
+            val (x, y) = cornerPos(right, bottom)
+            animateTo(x, y)
         } else if (!nowLandscape && landscape) {
             // Ngang -> dọc: về đúng vị trí cũ
             landscape = false
             val px = prefs.sp.getInt("port_x", prefs.x).let { if (it >= 0) it else dp(16f) }
             val py = prefs.sp.getInt("port_y", prefs.y).let { if (it >= 0) it else dp(40f) }
-            lp.x = lp.x.coerceIn(0, maxX)
-            lp.y = lp.y.coerceIn(0, maxY)
             animateTo(px.coerceIn(0, maxX), py.coerceIn(0, maxY))
-        } else {
+        } else if (!landscape) {
             lp.x = lp.x.coerceIn(0, maxX)
             lp.y = lp.y.coerceIn(0, maxY)
             runCatching { wm.updateViewLayout(c, lp) }
@@ -436,8 +455,8 @@ class ClockService : Service() {
         )
         lp.width = c.measuredWidth
         lp.height = c.measuredHeight
-        lp.x = lp.x.coerceIn(0, max(0, dm.widthPixels - lp.width))
-        lp.y = lp.y.coerceIn(0, max(0, dm.heightPixels - lp.height))
+        lp.x = lp.x.coerceIn(0, max(0, screenW() - lp.width))
+        lp.y = lp.y.coerceIn(0, max(0, screenH() - lp.height))
         runCatching { wm.updateViewLayout(c, lp) }
     }
 
@@ -550,19 +569,13 @@ class ClockService : Service() {
         }
     }
 
-    /** Toạ độ của 1 trong 4 góc, ép sát mép màn hình (chỉ chừa chỗ cho tai thỏ/camera). */
+    /** Toạ độ của 1 trong 4 góc, ép sát hẳn mép màn hình. */
     private fun cornerPos(right: Boolean, bottom: Boolean): Pair<Int, Int> {
         val c = chip
         val w = c?.width ?: 0
         val h = c?.height ?: 0
-        val m = 0 // ép sát hẳn vào góc
-        val cut = if (Build.VERSION.SDK_INT >= 28) c?.rootWindowInsets?.displayCutout else null
-        val l = m + (cut?.safeInsetLeft ?: 0)
-        val r = m + (cut?.safeInsetRight ?: 0)
-        val t = m + (cut?.safeInsetTop ?: 0)
-        val b = m + (cut?.safeInsetBottom ?: 0)
-        val x = if (right) dm.widthPixels - w - r else l
-        val y = if (bottom) dm.heightPixels - h - b else t
+        val x = if (right) screenW() - w else 0
+        val y = if (bottom) screenH() - h else 0
         return max(0, x) to max(0, y)
     }
 
@@ -571,7 +584,7 @@ class ClockService : Service() {
         val lp = chipLp ?: return
         val cx = lp.x + c.width / 2f
         val cy = lp.y + c.height / 2f
-        val (x, y) = cornerPos(cx > dm.widthPixels / 2f, cy > dm.heightPixels / 2f)
+        val (x, y) = cornerPos(cx > screenW() / 2f, cy > screenH() / 2f)
         animateTo(x, y)
     }
 
@@ -640,8 +653,8 @@ class ClockService : Service() {
                             handler.removeCallbacks(longPress)
                         }
                         if (moved) {
-                            lp.x = (startX + dx).toInt().coerceIn(0, max(0, dm.widthPixels - v.width))
-                            lp.y = (startY + dy).toInt().coerceIn(0, max(0, dm.heightPixels - v.height))
+                            lp.x = (startX + dx).toInt().coerceIn(0, max(0, screenW() - v.width))
+                            lp.y = (startY + dy).toInt().coerceIn(0, max(0, screenH() - v.height))
                             runCatching { wm.updateViewLayout(v, lp) }
                         }
                     }
@@ -733,7 +746,7 @@ class ClockService : Service() {
     }
 
     private fun showPanel() {
-        val landscape = dm.widthPixels > dm.heightPixels
+        val landscape = screenW() > screenH()
         val v = LayoutInflater.from(themed)
             .inflate(if (landscape) R.layout.panel_clock_land else R.layout.panel_clock, null)
 
@@ -831,7 +844,7 @@ class ClockService : Service() {
         }
         v.findViewById<View>(R.id.btnPanelClose).setOnClickListener { hidePanel() }
 
-        val w = if (landscape) (dm.widthPixels * 0.72f).toInt() else (dm.widthPixels * 0.92f).toInt()
+        val w = if (landscape) (screenW() * 0.72f).toInt() else (screenW() * 0.92f).toInt()
         val lp = WindowManager.LayoutParams(
             w,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -843,11 +856,11 @@ class ClockService : Service() {
         // Đặt bảng ở phía đối diện đồng hồ để vừa chỉnh vừa thấy kết quả
         if (landscape) {
             val clockCx = (chipLp?.x ?: 0) + (chip?.width ?: 0) / 2
-            val clockOnLeft = clockCx < dm.widthPixels / 2
+            val clockOnLeft = clockCx < screenW() / 2
             lp.gravity = Gravity.CENTER_VERTICAL or (if (clockOnLeft) Gravity.END else Gravity.START)
             lp.x = dp(24f)
         } else {
-            val clockOnTop = (chipLp?.y ?: 0) < dm.heightPixels / 2
+            val clockOnTop = (chipLp?.y ?: 0) < screenH() / 2
             lp.gravity = (if (clockOnTop) Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL
             lp.y = dp(56f)
         }
