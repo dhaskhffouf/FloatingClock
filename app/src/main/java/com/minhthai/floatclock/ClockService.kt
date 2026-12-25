@@ -109,12 +109,36 @@ class ClockService : Service() {
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
+    // ---- Ẩn tạm (chạm đôi) · tự ẩn theo app · phông chữ ----
+    private var tempHidden = false
+    private var hiddenByApp = false
+    private var fgPkg: String? = null
+    private var lastEvt = 0L
+    private var lastTapAt = 0L
+    private val restoreTemp = Runnable { setTempHidden(false) }
+    private val appWatch = object : Runnable {
+        override fun run() {
+            checkForegroundApp()
+            handler.postDelayed(this, 1_500)
+        }
+    }
+    private val fontFamilies = listOf(
+        "Mặc định" to "sans-serif",
+        "Mỏng" to "sans-serif-thin",
+        "Gọn" to "sans-serif-condensed",
+        "Chữ máy" to "monospace",
+        "Có chân" to "serif",
+        "Viết tay" to "cursive"
+    )
+
+    private fun fontIdx() = prefs.sp.getInt("font", 0).coerceIn(0, fontFamilies.lastIndex)
+
     // ---- Bảng chỉnh nhanh ----
     private var panel: View? = null
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
-            Prefs.K_X, Prefs.K_Y, Prefs.K_ENABLED, Prefs.K_LAST_CHECK, "port_x", "port_y" -> Unit
+            Prefs.K_X, Prefs.K_Y, Prefs.K_ENABLED, Prefs.K_LAST_CHECK, "port_x", "port_y", "hide_apps" -> Unit
             Prefs.K_ALARM_ON, Prefs.K_ALARM_H, Prefs.K_ALARM_M -> scheduleAlarm(this)
             else -> applyStyle()
         }
@@ -174,6 +198,8 @@ class ClockService : Service() {
         scheduleAlarm(this)
         handler.removeCallbacks(tick)
         handler.post(tick)
+        handler.removeCallbacks(appWatch)
+        handler.post(appWatch)
         if (intent?.action == ACTION_ALARM) checkAlarm()
         return START_STICKY
     }
@@ -397,6 +423,7 @@ class ClockService : Service() {
         val c = chip ?: return
         val lp = chipLp ?: return
         val tv = timeView ?: return
+        if (hiddenByApp) return
 
         tv.fontFeatureSettings = "tnum" // chữ số đều nhau, khung không rung mỗi giây
         tv.gravity = Gravity.CENTER_HORIZONTAL
@@ -417,9 +444,10 @@ class ClockService : Service() {
     /** Độ đậm 0..100 -> nét chữ 400..900 (Android 9+), thấp hơn thì chỉ có thường/đậm. */
     private fun weightFace(): android.graphics.Typeface {
         val w = prefs.weight
+        val fam = android.graphics.Typeface.create(fontFamilies[fontIdx()].second, android.graphics.Typeface.NORMAL)
         return if (Build.VERSION.SDK_INT >= 28) {
-            android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 400 + w * 5, false)
-        } else if (w >= 50) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+            android.graphics.Typeface.create(fam, 400 + w * 5, false)
+        } else if (w >= 50) android.graphics.Typeface.create(fam, android.graphics.Typeface.BOLD) else fam
     }
 
     private fun applyBlur(lp: WindowManager.LayoutParams, on: Boolean) {
@@ -430,6 +458,70 @@ class ClockService : Service() {
         } else {
             lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
             lp.blurBehindRadius = 0
+        }
+    }
+
+    // ---- Ẩn tạm bằng chạm đôi ----
+    private fun setTempHidden(on: Boolean) {
+        tempHidden = on
+        handler.removeCallbacks(restoreTemp)
+        val c = chip ?: return
+        c.pivotX = c.width / 2f
+        c.pivotY = c.height / 2f
+        val a = if (blinkAnim != null) c.alpha else if (on) 0.35f else 1f
+        c.animate().scaleX(if (on) 0.25f else 1f).scaleY(if (on) 0.25f else 1f).alpha(a).setDuration(150).start()
+        if (on) handler.postDelayed(restoreTemp, 10_000)
+    }
+
+    // ---- Tự ẩn khi đang mở app trong danh sách ----
+    private fun hasUsageAccess(): Boolean = runCatching {
+        val ops = getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        @Suppress("DEPRECATION")
+        val mode = ops.checkOpNoThrow(
+            android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, android.os.Process.myUid(), packageName
+        )
+        mode == android.app.AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
+
+    private fun checkForegroundApp() {
+        val hide = prefs.sp.getStringSet("hide_apps", emptySet()) ?: emptySet()
+        if (hide.isEmpty() || !hasUsageAccess()) {
+            setHiddenByApp(false)
+            return
+        }
+        runCatching {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as android.app.usage.UsageStatsManager
+            val now = System.currentTimeMillis()
+            val from = if (lastEvt == 0L) now - 120_000 else lastEvt - 1
+            val ev = usm.queryEvents(from, now)
+            val e = android.app.usage.UsageEvents.Event()
+            while (ev.hasNextEvent()) {
+                ev.getNextEvent(e)
+                when (e.eventType) {
+                    1 -> fgPkg = e.packageName // vào nền trước
+                    2 -> if (e.packageName == fgPkg) fgPkg = null // ra nền sau
+                }
+                lastEvt = max(lastEvt, e.timeStamp)
+            }
+        }
+        val p = fgPkg
+        setHiddenByApp(p != null && p in hide)
+    }
+
+    private fun setHiddenByApp(h: Boolean) {
+        if (h == hiddenByApp) return
+        hiddenByApp = h
+        val c = chip ?: return
+        val lp = chipLp ?: return
+        if (h) {
+            hidePanel()
+            c.visibility = View.GONE
+            lp.width = 1
+            lp.height = 1
+            runCatching { wm.updateViewLayout(c, lp) }
+        } else {
+            c.visibility = View.VISIBLE
+            fitChip()
         }
     }
 
@@ -496,6 +588,7 @@ class ClockService : Service() {
         var startW = 1f
         var moved = false
         var longFired = false
+        var ignoreRest = false
         val slop = ViewConfiguration.get(this).scaledTouchSlop
 
         val longPress = Runnable {
@@ -506,8 +599,15 @@ class ClockService : Service() {
 
         v.setOnTouchListener { _, e ->
             val lp = chipLp ?: return@setOnTouchListener false
+            if (e.actionMasked != MotionEvent.ACTION_DOWN && ignoreRest) return@setOnTouchListener true
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (tempHidden) { // đang ẩn tạm: chạm vào chấm nhỏ để hiện lại ngay
+                        setTempHidden(false)
+                        ignoreRest = true
+                        return@setOnTouchListener true
+                    }
+                    ignoreRest = false
                     downX = e.rawX
                     downY = e.rawY
                     startX = lp.x
@@ -559,7 +659,16 @@ class ClockService : Service() {
                             prefs.y = lp.y
                         }
                     } else if (!longFired) {
-                        stopBlink()
+                        if (blinkAnim != null) {
+                            stopBlink()
+                            lastTapAt = 0L
+                        } else if (e.eventTime - lastTapAt < 300) { // chạm đôi -> ẩn tạm 10 giây
+                            lastTapAt = 0L
+                            setHandle(false)
+                            setTempHidden(true)
+                        } else {
+                            lastTapAt = e.eventTime
+                        }
                     }
                 }
                 MotionEvent.ACTION_CANCEL -> {
@@ -700,6 +809,46 @@ class ClockService : Service() {
             (lp2 as? android.view.ViewGroup.MarginLayoutParams)?.marginStart = dp(16f)
             parent.addView(swSec, parent.indexOfChild(swBat) + 1, lp2)
         }.onFailure { Log.w(TAG, "Không thêm được công tắc giây: ${it.message}") }
+
+        // Hàng gọn: đổi phông chữ (chạm để chuyển kiểu) + mở danh sách app tự ẩn
+        runCatching {
+            val parent = swBat.parent as android.view.ViewGroup
+            fun smallBtn(label: String, onClick: (TextView) -> Unit): TextView = TextView(themed).apply {
+                text = label
+                setTextColor(android.graphics.Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                gravity = Gravity.CENTER
+                setPadding(dp(12f), dp(7f), dp(12f), dp(7f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16f).toFloat()
+                    setColor(0x33FFFFFF)
+                }
+                setOnClickListener {
+                    onClick(this)
+                    bumpPanelTimer()
+                }
+            }
+            val row = LinearLayout(themed).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16f), dp(4f), dp(16f), dp(4f))
+            }
+            val bFont = smallBtn("Phông: ${fontFamilies[fontIdx()].first}") { b ->
+                val n = (fontIdx() + 1) % fontFamilies.size
+                prefs.sp.edit().putInt("font", n).apply() // prefListener tự áp dụng
+                b.text = "Phông: ${fontFamilies[n].first}"
+            }
+            val bApps = smallBtn("Ẩn theo app…") {
+                hidePanel()
+                runCatching {
+                    startActivity(Intent(this, AppPickerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+            row.addView(bFont, LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(View(themed), LinearLayout.LayoutParams(dp(10f), 1))
+            row.addView(bApps, LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            parent.addView(row, min(parent.childCount, parent.indexOfChild(swBat) + 2))
+        }.onFailure { Log.w(TAG, "Không thêm được hàng phông/ẩn theo app: ${it.message}") }
 
         val colors = v.findViewById<LinearLayout>(R.id.panelColors)
         Swatches.render(colors, prefs.color, if (landscape) 34 else 36, onPick = {
