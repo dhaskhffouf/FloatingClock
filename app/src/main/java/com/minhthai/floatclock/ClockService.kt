@@ -446,8 +446,15 @@ class ClockService : Service() {
 
         tv.fontFeatureSettings = "tnum" // chữ số đều nhau, khung không rung mỗi giây
         tv.gravity = Gravity.CENTER_HORIZONTAL
-        val sample = if (prefs.seconds) "88:88:88" else "88:88"
-        tv.minWidth = kotlin.math.ceil(tv.paint.measureText(sample).toDouble()).toInt()
+        // Độ rộng = số chữ số * chữ số RỘNG NHẤT của phông hiện tại + dấu ":" (phông có chân/viết tay
+        // không đều nét nên "0" hay "4" có thể rộng hơn "8" -> trước đây bị rớt xuống dòng)
+        tv.maxLines = 1
+        val paint = tv.paint
+        val digitW = (0..9).maxOf { paint.measureText(it.toString()) }
+        val colonW = paint.measureText(":")
+        val digits = if (prefs.seconds) 6 else 4
+        val colons = if (prefs.seconds) 2 else 1
+        tv.minWidth = kotlin.math.ceil((digits * digitW + colons * colonW).toDouble()).toInt() + dp(4f)
 
         c.measure(
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
